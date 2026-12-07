@@ -7,7 +7,7 @@ const DAHUA_RTSP = process.env.DAHUA_RTSP;
 const wss = new WebSocketServer({ port: PORT });
 let cfStatus = 'Starting cloudflared...';
 
-const cf = spawn('cloudflared', [
+const cf = spawn('/usr/bin/cloudflared', [
   'access', 'tcp',
   '--hostname', 'https://normanszobotka.com',
   '--url', '127.0.0.1:8554'
@@ -59,9 +59,8 @@ function startAudioStream() {
   });
 }
 
-// 2. Snapshots (every 3s) + Motion Detection (via FFmpeg scene-change filter)
+// 2. Snapshots (every 3s) + Motion Detection
 function startVideoMonitor() {
-  // Pulls 1 frame every 3 seconds as MJPEG stream
   const ffmpegSnap = spawn('ffmpeg', [
     '-rtsp_transport', 'tcp',
     '-i', DAHUA_RTSP,
@@ -74,8 +73,8 @@ function startVideoMonitor() {
   ]);
 
   let jpegBuffer = Buffer.alloc(0);
-  const SOI = Buffer.from([0xff, 0xd8]); // JPEG Start of Image
-  const EOI = Buffer.from([0xff, 0xd9]); // JPEG End of Image
+  const SOI = Buffer.from([0xff, 0xd8]);
+  const EOI = Buffer.from([0xff, 0xd9]);
 
   ffmpegSnap.stdout.on('data', (chunk) => {
     jpegBuffer = Buffer.concat([jpegBuffer, chunk]);
@@ -99,7 +98,6 @@ function startVideoMonitor() {
     setTimeout(startVideoMonitor, 5000);
   });
 
-  // Motion detector: triggers whenever >12% of the frame changes
   const ffmpegMotion = spawn('ffmpeg', [
     '-rtsp_transport', 'tcp',
     '-i', DAHUA_RTSP,
@@ -114,7 +112,6 @@ function startVideoMonitor() {
     const text = data.toString();
     if (text.includes('Parsed_showinfo') && text.includes('pts_time:')) {
       const now = Date.now();
-      // Cooldown of 5 seconds so motion events don't spam
       if (now - lastMotionTime > 5000) {
         lastMotionTime = now;
         console.log('Motion detected!');
