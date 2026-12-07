@@ -1,7 +1,7 @@
 FROM node:20-slim
 
-RUN apt-get update && apt-get install -y ffmpeg curl && \
-    curl -L https://github.com -o /tmp/cloudflared.deb && \
+RUN apt-get update && apt-get install -y ffmpeg curl ca-certificates && \
+    curl -fL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb -o /tmp/cloudflared.deb && \
     dpkg -i /tmp/cloudflared.deb && \
     rm -f /tmp/cloudflared.deb && \
     rm -rf /var/lib/apt/lists/*
