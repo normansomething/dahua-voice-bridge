@@ -3,20 +3,16 @@ import WebSocket, { WebSocketServer } from 'ws';
 
 const PORT = process.env.PORT || 8080;
 const DAHUA_RTSP = process.env.DAHUA_RTSP;
+const CF_HOSTNAME = (process.env.CF_HOSTNAME || 'https://normanszobotka.com').replace(/^https?:\/\//, '');
 
 const wss = new WebSocketServer({ port: PORT });
-let cfStatus = 'Starting cloudflared...';
+console.log(`WebSocket server running on port ${PORT}`);
 
-const cf = spawn('/usr/bin/cloudflared', [
-  'access', 'tcp',
-  '--hostname', 'https://normanszobotka.com',
-  '--url', '127.0.0.1:8554'
-]);
-
-cf.stdout.on('data', (d) => { cfStatus = `OUT: ${d.toString().trim()}`; });
-cf.stderr.on('data', (d) => { cfStatus = `ERR: ${d.toString().trim()}`; });
-cf.on('error', (err) => { cfStatus = `SPAWN_ERR: ${err.message}`; });
-cf.on('close', (code) => { cfStatus = `EXITED_CODE: ${code}`; });
+wss.on('connection', (ws, req) => {
+  console.log(`[WS] Client connected from ${req.socket.remoteAddress}`);
+  ws.on('close', () => console.log('[WS] Client disconnected'));
+  ws.on('error', (err) => console.error('[WS Error]', err.message));
+});
 
 function broadcast(payload) {
   const message = JSON.stringify(payload);
@@ -27,56 +23,65 @@ function broadcast(payload) {
   });
 }
 
-// 1. Audio Stream (16kHz mono PCM)
-function startAudioStream() {
-  console.log('Tunnel status:', cfStatus);
+function startTunnel() {
+  console.log(`Starting cloudflared access tcp for ${CF_HOSTNAME} -> 127.0.0.1:8554`);
+  const cf = spawn('cloudflared', [
+    'access', 'tcp',
+    '--hostname', CF_HOSTNAME,
+    '--url', '127.0.0.1:8554'
+  ]);
 
-  const ffmpegAudio = spawn('ffmpeg', [
+  cf.stdout.on('data', (d) => console.log('[cloudflared]', d.toString().trim()));
+  cf.stderr.on('data', (d) => console.error('[cloudflared]', d.toString().trim()));
+  cf.on('error', (err) => console.error('[cloudflared spawn err]', err.message));
+  cf.on('close', (code) => {
+    console.error(`[cloudflared] exited (${code}), restarting in 5s...`);
+    setTimeout(startTunnel, 5000);
+  });
+}
+
+function startMediaPipeline() {
+  if (!DAHUA_RTSP) {
+    console.error('DAHUA_RTSP environment variable is missing!');
+    return;
+  }
+
+  console.log('[Media] Connecting single RTSP stream...');
+  const ffmpeg = spawn('ffmpeg', [
     '-rtsp_transport', 'tcp',
     '-i', DAHUA_RTSP,
-    '-vn',
+
+    '-map', '0:a?',
     '-acodec', 'pcm_s16le',
     '-ar', '16000',
     '-ac', '1',
     '-f', 's16le',
-    'pipe:1'
-  ]);
+    'pipe:1',
 
-  ffmpegAudio.stdout.on('data', (chunk) => {
-    broadcast({ type: 'cctv_audio', audio: chunk.toString('base64') });
-  });
-
-  ffmpegAudio.stderr.on('data', (err) => {
-    const line = err.toString();
-    if (line.includes('Error') || line.includes('refused') || line.includes('Stream #') || line.includes('401')) {
-      console.error('FFmpeg Audio:', line.trim());
-    }
-  });
-
-  ffmpegAudio.on('close', () => {
-    console.log('Audio stream disconnected, retrying in 5s...');
-    setTimeout(startAudioStream, 5000);
-  });
-}
-
-// 2. Snapshots (every 3s) + Motion Detection
-function startVideoMonitor() {
-  const ffmpegSnap = spawn('ffmpeg', [
-    '-rtsp_transport', 'tcp',
-    '-i', DAHUA_RTSP,
-    '-an',
+    '-map', '0:v:0',
     '-vf', 'fps=1/3,scale=640:-1',
     '-q:v', '5',
     '-f', 'image2pipe',
     '-vcodec', 'mjpeg',
-    'pipe:1'
-  ]);
+    'pipe:3',
+
+    '-map', '0:v:0',
+    '-vf', "fps=2,scale=320:-1,select='gt(scene,0.12)',showinfo",
+    '-f', 'null',
+    '-'
+  ], {
+    stdio: ['ignore', 'pipe', 'pipe', 'pipe']
+  });
+
+  ffmpeg.stdout.on('data', (chunk) => {
+    broadcast({ type: 'cctv_audio', audio: chunk.toString('base64') });
+  });
 
   let jpegBuffer = Buffer.alloc(0);
   const SOI = Buffer.from([0xff, 0xd8]);
   const EOI = Buffer.from([0xff, 0xd9]);
 
-  ffmpegSnap.stdout.on('data', (chunk) => {
+  ffmpeg.stdio[3].on('data', (chunk) => {
     jpegBuffer = Buffer.concat([jpegBuffer, chunk]);
     let start = jpegBuffer.indexOf(SOI);
     let end = jpegBuffer.indexOf(EOI, start + 2);
@@ -94,42 +99,30 @@ function startVideoMonitor() {
     }
   });
 
-  ffmpegSnap.on('close', () => {
-    setTimeout(startVideoMonitor, 5000);
-  });
-
-  const ffmpegMotion = spawn('ffmpeg', [
-    '-rtsp_transport', 'tcp',
-    '-i', DAHUA_RTSP,
-    '-an',
-    '-vf', "fps=2,scale=320:-1,select='gt(scene,0.12)',showinfo",
-    '-f', 'null',
-    '-'
-  ]);
-
   let lastMotionTime = 0;
-  ffmpegMotion.stderr.on('data', (data) => {
+  ffmpeg.stderr.on('data', (data) => {
     const text = data.toString();
     if (text.includes('Parsed_showinfo') && text.includes('pts_time:')) {
       const now = Date.now();
       if (now - lastMotionTime > 5000) {
         lastMotionTime = now;
-        console.log('Motion detected!');
+        console.log('[Motion] Motion detected!');
         broadcast({
           type: 'cctv_motion',
           message: 'Motion detected on camera',
           timestamp: new Date().toISOString()
         });
       }
+    } else if (text.includes('Error') || text.includes('refused') || text.includes('401') || text.includes('Stream #')) {
+      console.error('[FFmpeg]', text.trim());
     }
   });
 
-  ffmpegMotion.on('close', () => {
-    setTimeout(() => {}, 5000);
+  ffmpeg.on('close', (code) => {
+    console.log(`[Media] Stream exited (${code}), reconnecting in 5s...`);
+    setTimeout(startMediaPipeline, 5000);
   });
 }
 
-setTimeout(() => {
-  startAudioStream();
-  startVideoMonitor();
-}, 4000);
+startTunnel();
+setTimeout(startMediaPipeline, 5000);
