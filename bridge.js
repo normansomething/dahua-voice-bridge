@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import { bin as cloudflaredBin } from 'cloudflared';
 import WebSocket, { WebSocketServer } from 'ws';
 
 const PORT = process.env.PORT || 8080;
@@ -24,8 +25,8 @@ function broadcast(payload) {
 }
 
 function startTunnel() {
-  console.log(`Starting cloudflared access tcp for ${CF_HOSTNAME} -> 127.0.0.1:8554`);
-  const cf = spawn('cloudflared', [
+  console.log(`Starting cloudflared (${cloudflaredBin}) for ${CF_HOSTNAME} -> 127.0.0.1:8554`);
+  const cf = spawn(cloudflaredBin, [
     'access', 'tcp',
     '--hostname', CF_HOSTNAME,
     '--url', '127.0.0.1:8554'
