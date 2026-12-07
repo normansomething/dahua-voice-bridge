@@ -1,8 +1,9 @@
 FROM node:20-slim
 
 RUN apt-get update && apt-get install -y ffmpeg curl && \
-    curl -L https://github.com -o /usr/local/bin/cloudflared && \
-    chmod +x /usr/local/bin/cloudflared && \
+    curl -L https://github.com -o /tmp/cloudflared.deb && \
+    dpkg -i /tmp/cloudflared.deb && \
+    rm -f /tmp/cloudflared.deb && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
