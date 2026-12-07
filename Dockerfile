@@ -1,10 +1,10 @@
 FROM node:20-slim
 
-RUN rm -f /usr/local/bin/cloudflared && \
-    apt-get update && apt-get install -y ffmpeg curl ca-certificates && \
-    curl -fL https://github.com -o /tmp/cloudflared.deb && \
-    dpkg -i /tmp/cloudflared.deb && \
-    rm -f /tmp/cloudflared.deb && \
+RUN apt-get update && apt-get install -y ffmpeg curl gnupg && \
+    mkdir -p --mode=0755 /usr/share/keyrings && \
+    curl -fsSL https://cloudflare.com | tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null && \
+    echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://cloudflare.com any main' | tee /etc/apt/sources.list.d/cloudflared.list && \
+    apt-get update && apt-get install -y cloudflared && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -13,5 +13,4 @@ RUN npm install
 COPY . .
 
 EXPOSE 8080
-
-CMD ["sh", "-c", "/usr/bin/cloudflared access tcp --hostname https://normanszobotka.com --url localhost:8554 & sleep 3 && node bridge.js"]
+CMD ["node", "bridge.js"]
