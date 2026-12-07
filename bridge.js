@@ -7,7 +7,6 @@ const DAHUA_RTSP = process.env.DAHUA_RTSP;
 const wss = new WebSocketServer({ port: PORT });
 console.log(`Audio bridge listening on port ${PORT}`);
 
-// Start Cloudflare TCP tunnel proxy
 const cf = spawn('cloudflared', [
   'access', 'tcp',
   '--hostname', 'https://normanszobotka.com',
@@ -16,8 +15,9 @@ const cf = spawn('cloudflared', [
 
 cf.stdout.on('data', (d) => console.log('Cloudflared:', d.toString()));
 cf.stderr.on('data', (d) => console.error('Cloudflared:', d.toString()));
+cf.on('error', (err) => console.error('Cloudflared failed to start:', err.message));
+cf.on('close', (code) => console.error('Cloudflared exited with code:', code));
 
-// Capture 16kHz mono PCM audio from Dahua RTSP via FFmpeg
 function startFfmpeg() {
   const ffmpeg = spawn('ffmpeg', [
     '-rtsp_transport', 'tcp',
