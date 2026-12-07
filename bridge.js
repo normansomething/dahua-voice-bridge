@@ -5,7 +5,7 @@ const PORT = process.env.PORT || 8080;
 const DAHUA_RTSP = process.env.DAHUA_RTSP;
 
 const wss = new WebSocketServer({ port: PORT });
-console.log(`Audio bridge listening on port ${PORT}`);
+let cfStatus = 'Starting cloudflared...';
 
 const cf = spawn('cloudflared', [
   'access', 'tcp',
@@ -13,12 +13,14 @@ const cf = spawn('cloudflared', [
   '--url', '127.0.0.1:8554'
 ]);
 
-cf.stdout.on('data', (d) => console.log('Cloudflared:', d.toString()));
-cf.stderr.on('data', (d) => console.error('Cloudflared:', d.toString()));
-cf.on('error', (err) => console.error('Cloudflared failed to start:', err.message));
-cf.on('close', (code) => console.error('Cloudflared exited with code:', code));
+cf.stdout.on('data', (d) => { cfStatus = `OUT: ${d.toString().trim()}`; });
+cf.stderr.on('data', (d) => { cfStatus = `ERR: ${d.toString().trim()}`; });
+cf.on('error', (err) => { cfStatus = `SPAWN_ERR: ${err.message}`; });
+cf.on('close', (code) => { cfStatus = `EXITED_CODE: ${code}`; });
 
 function startFfmpeg() {
+  console.log('Tunnel status:', cfStatus);
+
   const ffmpeg = spawn('ffmpeg', [
     '-rtsp_transport', 'tcp',
     '-i', DAHUA_RTSP,
@@ -40,11 +42,14 @@ function startFfmpeg() {
   });
 
   ffmpeg.stderr.on('data', (err) => {
-    console.error('FFmpeg:', err.toString());
+    const line = err.toString();
+    if (line.includes('Error') || line.includes('refused') || line.includes('Stream #') || line.includes('401')) {
+      console.error('FFmpeg:', line.trim());
+    }
   });
 
   ffmpeg.on('close', () => {
-    console.log('FFmpeg disconnected, restarting in 5s...');
+    console.log('FFmpeg disconnected, retrying in 5s...');
     setTimeout(startFfmpeg, 5000);
   });
 }
